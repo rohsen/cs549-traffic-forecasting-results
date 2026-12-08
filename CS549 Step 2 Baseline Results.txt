@@ -1,0 +1,33 @@
+CS549 Step 2 - Starter baseline validation
+
+Models fitted with the provided baseline code on train.npz.
+Both models were scored against validation.npz using the same valid_mask.
+Valid sample-sensor pairs: 85,713 of 88,596. Each pair contributes 12 forecast steps.
+MAE and RMSE are in mph. The supplied scorer excludes actual speeds below 1 mph from MAPE.
+
+Per-sensor linear regression
+Scored on 1028556/1063152 valid entries:
+    MAE : 3.8408
+    RMSE: 6.8767
+    MAPE: 10.4536%
+
+Historical average by time of day and weekday/weekend
+Scored on 1028556/1063152 valid entries:
+    MAE : 4.5523
+    RMSE: 8.3179
+    MAPE: 13.2228%
+
+Validation MAE by forecast horizon (mph)
+Minutes     Linear regression     Historical average
+      5                2.4603                 4.5519
+     10                2.8112                 4.5435
+     15                3.1387                 4.5974
+     20                3.4004                 4.5947
+     25                3.6292                 4.5764
+     30                3.8498                 4.5624
+     35                4.0284                 4.5801
+     40                4.2123                 4.5736
+     45                4.3314                 4.4877
+     50                4.5362                 4.4905
+     55                4.7416                 4.5259
+     60                4.9499                 4.5436

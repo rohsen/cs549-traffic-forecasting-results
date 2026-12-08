@@ -1,0 +1,66 @@
+CS549 Step 1 — Python setup and data inspection
+
+Repository  C:\Users\rohan\cs549-traffic-forecasting
+Python      work\cs549-venv\Scripts\python.exe
+Version     3.12.16
+
+Required packages
+  numpy 2.3.5
+  pandas 3.0.1
+  scikit-learn 1.9.1
+  matplotlib 3.11.2
+  jupyter 1.1.1
+  No broken requirements found.
+
+Actual output from starter_code/load_data.py
+
+train.npz:
+    X            shape=(20549, 12, 207) dtype=float32
+    Y            shape=(20549, 12, 207) dtype=float32
+    valid_mask   shape=(20549, 207) dtype=bool
+    timestamps   shape=(20549,) dtype=datetime64[ns]
+    sensor_ids   shape=(207,) dtype=<U16
+    sample_id    shape=(20549,) dtype=<U13
+
+validation.npz:
+    X            shape=(428, 12, 207) dtype=float32
+    Y            shape=(428, 12, 207) dtype=float32
+    valid_mask   shape=(428, 207) dtype=bool
+    timestamps   shape=(428,) dtype=datetime64[ns]
+    sensor_ids   shape=(207,) dtype=<U16
+    sample_id    shape=(428,) dtype=<U13
+
+test_features.npz:
+    X            shape=(713, 12, 207) dtype=float32
+    valid_mask   shape=(713, 207) dtype=bool
+    timestamps   shape=(713,) dtype=datetime64[ns]
+    sensor_ids   shape=(207,) dtype=<U16
+    sample_id    shape=(713,) dtype=<U13
+
+Example: X[sample, timestep, sensor] holds the previous 60 minutes of speed (mph).
+  train['X'].shape  = (20549, 12, 207)  ->  (20549 samples, 12 history steps, 207 sensors)
+  train['Y'].shape  = (20549, 12, 207)  ->  next 12 steps to predict
+  valid_mask[i, s] == False means sensor s's input or target for sample i overlapped a long
+  missing-data gap; X/Y contain NaN at exactly those (sample, sensor) entries. Exclude them
+  from training and from your own validation scoring (see starter_code/evaluate_validation.py).
+
+Additional checks
+  train: 361,836 of 4,253,643 sample-sensor pairs marked invalid (8.51%).
+    Valid pairs with non-finite readings: 0. Invalid pairs with finite released readings: 0.
+  validation: 2,883 of 88,596 sample-sensor pairs marked invalid (3.25%).
+    Valid pairs with non-finite readings: 0. Invalid pairs with finite released readings: 0.
+  test_features: 21,150 of 147,591 sample-sensor pairs marked invalid (14.33%).
+    Valid pairs with non-finite readings: 0. Invalid pairs with finite released readings: 2,202.
+  Sensor order matches sensor_metadata.csv for all three splits.
+
+Saved per-sensor normalization statistics
+  Calculated from valid training histories only, for later use by the GRU.
+  File: work\cs549-train-normalization.npz
+  Means range from 30.88 to 67.78 mph.
+  Standard deviations range from 2.08 to 23.62 mph.
+
+To reproduce the loader output in PowerShell
+Start PowerShell in the folder containing the work and outputs folders.
+$pythonExe = (Resolve-Path ".\work\cs549-venv\Scripts\python.exe").Path
+Set-Location "C:\Users\rohan\cs549-traffic-forecasting"
+& $pythonExe -B starter_code/load_data.py
