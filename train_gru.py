@@ -1,6 +1,7 @@
 """Train and validate a GRU using the released CS549 dataset."""
 
 import argparse
+import csv
 from pathlib import Path
 
 import numpy as np
@@ -9,10 +10,12 @@ from torch import nn
 
 
 class TrafficGRU(nn.Module):
-    def __init__(self, num_sensors, horizon, hidden_size, dropout):
+    def __init__(self, num_sensors, horizon, hidden_size, dropout, use_neighbors=False):
         super().__init__()
+        self.num_sensors = num_sensors
         self.horizon = horizon
-        self.gru = nn.GRU(num_sensors, hidden_size, batch_first=True)
+        input_size = num_sensors * (2 if use_neighbors else 1)
+        self.gru = nn.GRU(input_size, hidden_size, batch_first=True)
         self.head = nn.Sequential(
             nn.LayerNorm(hidden_size),
             nn.Dropout(dropout),
@@ -22,9 +25,9 @@ class TrafficGRU(nn.Module):
     def forward(self, history):
         states, _ = self.gru(history)
         adjustment = self.head(states[:, -1]).reshape(
-            history.size(0), self.horizon, history.size(2)
+            history.size(0), self.horizon, self.num_sensors
         )
-        return history[:, -1:] + adjustment
+        return history[:, -1:, :self.num_sensors] + adjustment
 
 
 def read_split(data_dir, name):
@@ -47,9 +50,49 @@ def training_normalization(train, saved_path):
     return sensor_ids, mean, scale
 
 
-def prepare_tensors(split, mean, scale, device):
-    history = (split["X"] - mean) / scale
+def nearest_sensors(metadata_path, sensor_ids, count):
+    with metadata_path.open(newline="", encoding="utf-8-sig") as source:
+        coordinates = {
+            row["sensor_id"]: (float(row["latitude"]), float(row["longitude"]))
+            for row in csv.DictReader(source)
+        }
+    latitude, longitude = np.radians([coordinates[sensor] for sensor in sensor_ids]).T
+    if not np.isfinite(latitude).all() or not np.isfinite(longitude).all():
+        raise ValueError("Neighbor selection requires finite sensor coordinates.")
+    delta_lat = latitude[:, None] - latitude
+    delta_lon = longitude[:, None] - longitude
+    haversine_key = (
+        np.sin(delta_lat / 2) ** 2
+        + np.cos(latitude[:, None]) * np.cos(latitude) * np.sin(delta_lon / 2) ** 2
+    )
+    np.fill_diagonal(haversine_key, np.inf)
+    return np.argsort(haversine_key, axis=1, kind="stable")[:, :count]
+
+
+def prepare_history(raw_history, mean, scale, neighbors=None):
+    history = (raw_history - mean) / scale
     history[~np.isfinite(history)] = 0
+    if neighbors is None:
+        return history
+
+    # Average measured speeds at each input time, ignoring missing neighbors.
+    neighbor_sum = np.zeros_like(raw_history)
+    neighbor_count = np.zeros(raw_history.shape, dtype=np.uint16)
+    for indices in neighbors.T:
+        speeds = raw_history[:, :, indices]
+        available = np.isfinite(speeds)
+        np.add(neighbor_sum, speeds, out=neighbor_sum, where=available)
+        neighbor_count += available
+    available = neighbor_count != 0
+    neighbor_mean = np.broadcast_to(mean, raw_history.shape).copy()
+    np.divide(neighbor_sum, neighbor_count, out=neighbor_mean, where=available)
+    neighbor_mean -= mean
+    neighbor_mean /= scale
+    return np.concatenate((history, neighbor_mean), axis=-1)
+
+
+def prepare_tensors(split, mean, scale, device, neighbors=None):
+    history = prepare_history(split["X"], mean, scale, neighbors)
     targets = np.where(split["valid_mask"][:, None, :], split["Y"], 0)
     return tuple(
         torch.from_numpy(array).to(device)
@@ -86,6 +129,7 @@ def main():
     parser.add_argument("--dropout", type=float, default=0.1)
     parser.add_argument("--learning-rate", type=float, default=0.001)
     parser.add_argument("--seed", type=int, default=549)
+    parser.add_argument("--neighbors", type=int, default=0, help="Nearby sensors to average. Zero trains the plain GRU.")
     parser.add_argument("--device", choices=("auto", "cuda", "cpu"), default="auto")
     args = parser.parse_args()
 
@@ -105,9 +149,14 @@ def main():
     for split in (train, validation):
         if not np.array_equal(split["sensor_ids"], sensor_ids):
             raise ValueError("Normalization sensor order differs from the released data.")
+    if not 0 <= args.neighbors < len(sensor_ids):
+        parser.error("--neighbors must be nonnegative and smaller than the number of sensors")
+    neighbors = None
+    if args.neighbors:
+        neighbors = nearest_sensors(args.data_dir / "sensor_metadata.csv", sensor_ids, args.neighbors)
 
-    train_batch = prepare_tensors(train, mean, scale, device)
-    validation_batch = prepare_tensors(validation, mean, scale, device)
+    train_batch = prepare_tensors(train, mean, scale, device, neighbors)
+    validation_batch = prepare_tensors(validation, mean, scale, device, neighbors)
     train_history, train_target, train_valid = train_batch
     count_valid = int(validation["valid_mask"].sum())
     horizon = train_target.size(1)
@@ -121,14 +170,26 @@ def main():
         "hidden_size": args.hidden_size,
         "dropout": args.dropout,
     }
+    extra_checkpoint = {}
+    title = "CS549 Step 3 - Plain GRU validation"
+    input_description = "A single GRU processes the speed history across all sensors."
+    if neighbors is not None:
+        model_config["use_neighbors"] = True
+        extra_checkpoint["neighbor_indices"] = torch.from_numpy(neighbors.copy())
+        title = "CS549 Step 4 - Nearby-sensor GRU validation"
+        input_description = (
+            f"The GRU processes speed histories and averages of the {args.neighbors} "
+            "nearest sensors by geographic distance. Missing neighbors are skipped. "
+            "An entirely missing neighborhood uses the focal sensor's training mean."
+        )
     model = TrafficGRU(**model_config).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.learning_rate)
 
     rows = [
-        "CS549 Step 3 - Plain GRU validation",
+        title,
         "",
         f"Hardware: {hardware}. PyTorch {torch.__version__}.",
-        "A single GRU processes the speed history across all sensors.",
+        input_description,
         "The output head predicts corrections to the final observed speeds.",
         "Training-only per-sensor normalization. Nonfinite inputs are filled with the training mean.",
         "The training loss and validation scores exclude pairs marked invalid.",
@@ -170,6 +231,7 @@ def main():
                     "sensor_ids": sensor_ids.tolist(),
                     "epoch": epoch,
                     "validation_mae": mae,
+                    **extra_checkpoint,
                 },
                 args.checkpoint,
             )
